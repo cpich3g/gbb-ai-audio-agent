@@ -279,6 +279,76 @@ async def lifespan(app: FastAPI):
         orchestrator_preset = os.getenv("ORCHESTRATOR_PRESET", "production")
         logger.info(f"Initializing orchestrator with preset: {orchestrator_preset}")
 
+        # ------------------------ GPT-4o Realtime API -------------------------
+        span.set_attribute("startup.stage", "gpt4o_realtime")
+        if app_config.realtime.enabled:
+            logger.info("Initializing GPT-4o Realtime API components...")
+            
+            # Import realtime components
+            from src.realtime import (
+                GPT4oRealtimeManager,
+                RealtimeSessionManager,
+                RealtimeEventHandler,
+                RealtimeAudioProcessor,
+                RealtimeFunctionRegistry,
+            )
+            
+            try:
+                # Initialize GPT-4o Realtime Manager
+                app.state.realtime_manager = GPT4oRealtimeManager(
+                    azure_endpoint=app_config.realtime.endpoint,
+                    deployment=app_config.realtime.deployment,
+                    api_version=app_config.realtime.api_version,
+                    # API key will be handled via managed identity if not provided
+                )
+                
+                # Initialize Realtime Session Manager with existing infrastructure
+                app.state.realtime_session_manager = RealtimeSessionManager(
+                    conn_manager=app.state.conn_manager,
+                    session_manager=app.state.session_manager,
+                )
+                
+                # Initialize Event Handler
+                app.state.realtime_event_handler = RealtimeEventHandler()
+                
+                # Initialize Audio Processor with existing pools
+                app.state.realtime_audio_processor = RealtimeAudioProcessor(
+                    tts_pool=app.state.tts_pool,
+                    stt_pool=app.state.stt_pool,
+                    enable_hybrid_processing=app_config.realtime.enable_hybrid_processing,
+                )
+                
+                # Initialize Function Registry
+                app.state.realtime_function_registry = RealtimeFunctionRegistry()
+                
+                # Configure event handler with dependencies
+                app.state.realtime_event_handler.set_function_registry(
+                    app.state.realtime_function_registry
+                )
+                app.state.realtime_event_handler.set_session_manager(
+                    app.state.realtime_session_manager
+                )
+                
+                # Integrate with existing tools (placeholder for future expansion)
+                app.state.realtime_function_registry.integrate_with_existing_tools()
+                
+                logger.info(
+                    f"GPT-4o Realtime API initialized successfully - "
+                    f"Endpoint: {app_config.realtime.deployment}, "
+                    f"Functions: {app.state.realtime_function_registry.get_function_count()}"
+                )
+                
+            except Exception as e:
+                logger.error(f"Failed to initialize GPT-4o Realtime API: {e}")
+                # Set disabled state if initialization fails
+                app.state.realtime_manager = None
+                app.state.realtime_session_manager = None
+                logger.warning("GPT-4o Realtime API will be unavailable")
+        else:
+            logger.info("GPT-4o Realtime API is disabled in configuration")
+            app.state.realtime_manager = None
+            app.state.realtime_session_manager = None
+
         elapsed = time.perf_counter() - start_time
         logger.info(f"startup complete in {elapsed:.2f}s")
         span.set_attributes(
@@ -308,6 +378,22 @@ async def lifespan(app: FastAPI):
         if hasattr(app.state, "dedicated_tts_manager"):
             await app.state.dedicated_tts_manager.shutdown()
             logger.info("Enhanced Dedicated TTS Pool Manager shutdown complete")
+
+        # Shutdown GPT-4o Realtime API components
+        if hasattr(app.state, "realtime_session_manager") and app.state.realtime_session_manager:
+            try:
+                # Clean up any stale sessions
+                cleanup_count = await app.state.realtime_session_manager.cleanup_stale_sessions(max_age_minutes=0)
+                logger.info(f"Cleaned up {cleanup_count} realtime sessions during shutdown")
+            except Exception as e:
+                logger.error(f"Error cleaning up realtime sessions: {e}")
+
+        if hasattr(app.state, "realtime_function_registry") and app.state.realtime_function_registry:
+            try:
+                await app.state.realtime_function_registry.cleanup()
+                logger.info("GPT-4o Realtime Function Registry shutdown complete")
+            except Exception as e:
+                logger.error(f"Error shutting down function registry: {e}")
 
         span.set_attribute("shutdown.success", True)
 

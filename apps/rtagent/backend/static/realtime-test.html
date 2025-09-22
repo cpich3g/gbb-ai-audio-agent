@@ -1,0 +1,450 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>GPT-4o Realtime API Test</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            max-width: 800px;
+            margin: 0 auto;
+            padding: 20px;
+            background-color: #f5f5f5;
+        }
+        .container {
+            background: white;
+            border-radius: 10px;
+            padding: 30px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+        }
+        h1 {
+            color: #333;
+            text-align: center;
+            margin-bottom: 30px;
+        }
+        .status {
+            padding: 10px;
+            border-radius: 5px;
+            margin: 10px 0;
+            font-weight: bold;
+        }
+        .status.connected { background-color: #d4edda; color: #155724; }
+        .status.disconnected { background-color: #f8d7da; color: #721c24; }
+        .status.connecting { background-color: #fff3cd; color: #856404; }
+        .controls {
+            display: flex;
+            gap: 10px;
+            margin: 20px 0;
+            flex-wrap: wrap;
+        }
+        button {
+            padding: 12px 24px;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+            font-size: 16px;
+            transition: background-color 0.3s;
+        }
+        button:disabled {
+            opacity: 0.6;
+            cursor: not-allowed;
+        }
+        .connect-btn { background-color: #28a745; color: white; }
+        .connect-btn:hover:not(:disabled) { background-color: #218838; }
+        .disconnect-btn { background-color: #dc3545; color: white; }
+        .disconnect-btn:hover:not(:disabled) { background-color: #c82333; }
+        .record-btn { background-color: #007bff; color: white; }
+        .record-btn:hover:not(:disabled) { background-color: #0069d9; }
+        .record-btn.recording { background-color: #ff4444; }
+        .config {
+            margin: 20px 0;
+            padding: 15px;
+            background-color: #f8f9fa;
+            border-radius: 5px;
+        }
+        .config label {
+            display: block;
+            margin: 10px 0 5px 0;
+            font-weight: bold;
+        }
+        .config input, .config select {
+            width: 100%;
+            padding: 8px;
+            border: 1px solid #ddd;
+            border-radius: 3px;
+            box-sizing: border-box;
+        }
+        .messages {
+            height: 300px;
+            overflow-y: auto;
+            border: 1px solid #ddd;
+            padding: 15px;
+            margin: 20px 0;
+            background-color: #fafafa;
+            border-radius: 5px;
+        }
+        .message {
+            margin: 5px 0;
+            padding: 8px 12px;
+            border-radius: 5px;
+        }
+        .message.system { background-color: #e9ecef; color: #495057; }
+        .message.user { background-color: #d1ecf1; color: #0c5460; }
+        .message.assistant { background-color: #d4edda; color: #155724; }
+        .message.error { background-color: #f8d7da; color: #721c24; }
+        .audio-controls {
+            margin: 15px 0;
+        }
+        .audio-visual {
+            width: 100%;
+            height: 100px;
+            background: linear-gradient(45deg, #f0f0f0, #e0e0e0);
+            border-radius: 5px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            margin: 10px 0;
+            font-size: 14px;
+            color: #666;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>🎙️ GPT-4o Realtime API Test Client</h1>
+        
+        <div id="status" class="status disconnected">
+            Disconnected - Configure settings and click Connect
+        </div>
+
+        <div class="config">
+            <h3>Configuration</h3>
+            
+            <label for="wsUrl">WebSocket URL:</label>
+            <input type="text" id="wsUrl" value="ws://localhost:8010/api/v1/gpt4o/realtime/websocket" />
+            
+            <label for="callId">Call Connection ID:</label>
+            <input type="text" id="callId" value="test-call-123" />
+            
+            <label for="voice">Voice:</label>
+            <select id="voice">
+                <option value="alloy">Alloy</option>
+                <option value="echo">Echo</option>
+                <option value="shimmer">Shimmer</option>
+                <option value="ash">Ash</option>
+                <option value="ballad">Ballad</option>
+                <option value="coral">Coral</option>
+                <option value="sage">Sage</option>
+                <option value="verse">Verse</option>
+            </select>
+            
+            <label for="enableVad">
+                <input type="checkbox" id="enableVad" checked /> Enable Voice Activity Detection
+            </label>
+            
+            <label for="enableTranscription">
+                <input type="checkbox" id="enableTranscription" checked /> Enable Transcription
+            </label>
+        </div>
+
+        <div class="controls">
+            <button id="connectBtn" class="connect-btn" onclick="connect()">Connect</button>
+            <button id="disconnectBtn" class="disconnect-btn" onclick="disconnect()" disabled>Disconnect</button>
+            <button id="recordBtn" class="record-btn" onclick="toggleRecording()" disabled>Start Recording</button>
+            <button onclick="sendTestMessage()">Send Test Message</button>
+            <button onclick="clearMessages()">Clear Messages</button>
+        </div>
+
+        <div class="audio-controls">
+            <div class="audio-visual" id="audioVisual">
+                Audio visualization will appear here when recording
+            </div>
+        </div>
+
+        <div class="messages" id="messages"></div>
+    </div>
+
+    <script>
+        let websocket = null;
+        let mediaRecorder = null;
+        let audioChunks = [];
+        let isRecording = false;
+
+        // DOM elements
+        const statusEl = document.getElementById('status');
+        const messagesEl = document.getElementById('messages');
+        const connectBtn = document.getElementById('connectBtn');
+        const disconnectBtn = document.getElementById('disconnectBtn');
+        const recordBtn = document.getElementById('recordBtn');
+        const audioVisual = document.getElementById('audioVisual');
+
+        function updateStatus(status, className) {
+            statusEl.textContent = status;
+            statusEl.className = `status ${className}`;
+        }
+
+        function addMessage(content, type = 'system') {
+            const messageEl = document.createElement('div');
+            messageEl.className = `message ${type}`;
+            messageEl.textContent = `[${new Date().toLocaleTimeString()}] ${content}`;
+            messagesEl.appendChild(messageEl);
+            messagesEl.scrollTop = messagesEl.scrollHeight;
+        }
+
+        function buildWebSocketUrl() {
+            const baseUrl = document.getElementById('wsUrl').value;
+            const callId = document.getElementById('callId').value;
+            const voice = document.getElementById('voice').value;
+            const enableVad = document.getElementById('enableVad').checked;
+            const enableTranscription = document.getElementById('enableTranscription').checked;
+            
+            const params = new URLSearchParams({
+                call_connection_id: callId,
+                voice: voice,
+                enable_vad: enableVad,
+                enable_transcription: enableTranscription
+            });
+            
+            return `${baseUrl}?${params.toString()}`;
+        }
+
+        async function connect() {
+            if (websocket && websocket.readyState === WebSocket.OPEN) {
+                addMessage('Already connected', 'error');
+                return;
+            }
+
+            updateStatus('Connecting...', 'connecting');
+            connectBtn.disabled = true;
+
+            try {
+                const wsUrl = buildWebSocketUrl();
+                addMessage(`Connecting to: ${wsUrl}`, 'system');
+                
+                websocket = new WebSocket(wsUrl);
+
+                websocket.onopen = function(event) {
+                    updateStatus('Connected to GPT-4o Realtime API', 'connected');
+                    addMessage('WebSocket connection established', 'system');
+                    disconnectBtn.disabled = false;
+                    recordBtn.disabled = false;
+                };
+
+                websocket.onmessage = function(event) {
+                    try {
+                        const data = JSON.parse(event.data);
+                        handleRealtimeMessage(data);
+                    } catch (e) {
+                        addMessage(`Received non-JSON message: ${event.data}`, 'system');
+                    }
+                };
+
+                websocket.onclose = function(event) {
+                    updateStatus('Disconnected', 'disconnected');
+                    addMessage(`Connection closed (Code: ${event.code})`, 'system');
+                    connectBtn.disabled = false;
+                    disconnectBtn.disabled = true;
+                    recordBtn.disabled = true;
+                    if (isRecording) {
+                        stopRecording();
+                    }
+                };
+
+                websocket.onerror = function(event) {
+                    updateStatus('Connection Error', 'disconnected');
+                    addMessage('WebSocket error occurred', 'error');
+                    connectBtn.disabled = false;
+                };
+
+            } catch (error) {
+                updateStatus('Connection Failed', 'disconnected');
+                addMessage(`Connection failed: ${error.message}`, 'error');
+                connectBtn.disabled = false;
+            }
+        }
+
+        function disconnect() {
+            if (websocket) {
+                websocket.close();
+                websocket = null;
+            }
+            if (isRecording) {
+                stopRecording();
+            }
+        }
+
+        function handleRealtimeMessage(data) {
+            const type = data.type || 'unknown';
+            
+            switch (type) {
+                case 'session.created':
+                    addMessage('GPT-4o session created successfully', 'system');
+                    break;
+                    
+                case 'session.updated':
+                    addMessage('Session configuration updated', 'system');
+                    break;
+                    
+                case 'response.audio.delta':
+                    // Handle audio response chunks
+                    addMessage('Received audio response chunk', 'assistant');
+                    // Here you would decode and play the base64 audio
+                    break;
+                    
+                case 'response.text.delta':
+                    addMessage(`Text response: ${data.delta}`, 'assistant');
+                    break;
+                    
+                case 'response.done':
+                    addMessage('Response completed', 'system');
+                    break;
+                    
+                case 'input_audio_buffer.speech_started':
+                    addMessage('Speech detected', 'system');
+                    break;
+                    
+                case 'input_audio_buffer.speech_stopped':
+                    addMessage('Speech ended', 'system');
+                    break;
+                    
+                case 'conversation.item.input_audio_transcription.completed':
+                    addMessage(`Transcription: ${data.transcript}`, 'user');
+                    break;
+                    
+                case 'error':
+                    addMessage(`Error: ${data.error?.message || 'Unknown error'}`, 'error');
+                    break;
+                    
+                default:
+                    addMessage(`Received: ${type}`, 'system');
+                    console.log('Unknown message type:', data);
+            }
+        }
+
+        async function toggleRecording() {
+            if (isRecording) {
+                stopRecording();
+            } else {
+                await startRecording();
+            }
+        }
+
+        async function startRecording() {
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({ 
+                    audio: {
+                        sampleRate: 24000,
+                        channelCount: 1,
+                        echoCancellation: true,
+                        noiseSuppression: true
+                    } 
+                });
+                
+                mediaRecorder = new MediaRecorder(stream, {
+                    mimeType: 'audio/webm;codecs=opus'
+                });
+                
+                audioChunks = [];
+                
+                mediaRecorder.ondataavailable = function(event) {
+                    if (event.data.size > 0) {
+                        audioChunks.push(event.data);
+                        // Convert to base64 and send to GPT-4o
+                        sendAudioChunk(event.data);
+                    }
+                };
+                
+                mediaRecorder.start(100); // Collect data every 100ms
+                isRecording = true;
+                recordBtn.textContent = 'Stop Recording';
+                recordBtn.className = 'record-btn recording';
+                audioVisual.textContent = '🎤 Recording in progress...';
+                audioVisual.style.background = 'linear-gradient(45deg, #ff6b6b, #ee5a52)';
+                
+                addMessage('Started recording audio', 'user');
+                
+            } catch (error) {
+                addMessage(`Recording failed: ${error.message}`, 'error');
+            }
+        }
+
+        function stopRecording() {
+            if (mediaRecorder && isRecording) {
+                mediaRecorder.stop();
+                mediaRecorder.stream.getTracks().forEach(track => track.stop());
+                isRecording = false;
+                recordBtn.textContent = 'Start Recording';
+                recordBtn.className = 'record-btn';
+                audioVisual.textContent = 'Audio visualization will appear here when recording';
+                audioVisual.style.background = 'linear-gradient(45deg, #f0f0f0, #e0e0e0)';
+                
+                addMessage('Stopped recording audio', 'user');
+            }
+        }
+
+        async function sendAudioChunk(audioData) {
+            if (websocket && websocket.readyState === WebSocket.OPEN) {
+                try {
+                    // Convert audio data to base64
+                    const arrayBuffer = await audioData.arrayBuffer();
+                    const uint8Array = new Uint8Array(arrayBuffer);
+                    const base64Audio = btoa(String.fromCharCode.apply(null, uint8Array));
+                    
+                    // Send as input_audio_buffer.append message
+                    const message = {
+                        type: 'input_audio_buffer.append',
+                        audio: base64Audio
+                    };
+                    
+                    websocket.send(JSON.stringify(message));
+                    
+                } catch (error) {
+                    addMessage(`Audio send error: ${error.message}`, 'error');
+                }
+            }
+        }
+
+        function sendTestMessage() {
+            if (websocket && websocket.readyState === WebSocket.OPEN) {
+                // Send a test function call
+                const testMessage = {
+                    type: 'conversation.item.create',
+                    item: {
+                        type: 'message',
+                        role: 'user',
+                        content: [
+                            {
+                                type: 'input_text',
+                                text: 'Hello! Can you tell me the current time?'
+                            }
+                        ]
+                    }
+                };
+                
+                websocket.send(JSON.stringify(testMessage));
+                addMessage('Sent test message', 'user');
+                
+                // Trigger response
+                setTimeout(() => {
+                    const responseMessage = {
+                        type: 'response.create'
+                    };
+                    websocket.send(JSON.stringify(responseMessage));
+                }, 100);
+                
+            } else {
+                addMessage('Not connected - cannot send message', 'error');
+            }
+        }
+
+        function clearMessages() {
+            messagesEl.innerHTML = '';
+        }
+
+        // Initialize
+        addMessage('GPT-4o Realtime API Test Client Ready', 'system');
+        addMessage('Configure settings above and click Connect to start', 'system');
+    </script>
+</body>
+</html>

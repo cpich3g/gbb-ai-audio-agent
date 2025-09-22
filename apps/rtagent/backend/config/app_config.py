@@ -53,6 +53,31 @@ from .ai_config import (
     DEFAULT_MAX_TOKENS,
     AOAI_REQUEST_TIMEOUT,
 )
+from .realtime_config import (
+    AZURE_OPENAI_REALTIME_ENDPOINT,
+    AZURE_OPENAI_REALTIME_DEPLOYMENT,
+    AZURE_OPENAI_REALTIME_API_VERSION,
+    REALTIME_VOICE_CHOICE,
+    REALTIME_TEMPERATURE,
+    REALTIME_MAX_TOKENS,
+    REALTIME_ENABLE_VAD,
+    REALTIME_VAD_THRESHOLD,
+    REALTIME_VAD_PREFIX_PADDING_MS,
+    REALTIME_VAD_SILENCE_DURATION_MS,
+    REALTIME_ENABLE_TRANSCRIPTION,
+    REALTIME_TRANSCRIPTION_MODEL,
+    REALTIME_TOOL_CHOICE,
+    REALTIME_ENABLE_FUNCTION_CALLING,
+    REALTIME_SESSION_TIMEOUT_MINUTES,
+    REALTIME_MAX_CONCURRENT_SESSIONS,
+    REALTIME_FEATURE_ENABLED,
+    REALTIME_ENABLE_HYBRID_PROCESSING,
+    REALTIME_FALLBACK_TO_EXISTING_SERVICES,
+    REALTIME_DEFAULT_INSTRUCTIONS,
+    REALTIME_SAMPLE_RATE,
+    REALTIME_INPUT_AUDIO_FORMAT,
+    REALTIME_OUTPUT_AUDIO_FORMAT,
+)
 
 
 @dataclass
@@ -198,6 +223,105 @@ class SecurityConfig:
 
 
 @dataclass
+class RealtimeConfig:
+    """Configuration for GPT-4o Realtime API integration."""
+
+    enabled: bool = REALTIME_FEATURE_ENABLED
+    endpoint: str = AZURE_OPENAI_REALTIME_ENDPOINT
+    deployment: str = AZURE_OPENAI_REALTIME_DEPLOYMENT
+    api_version: str = AZURE_OPENAI_REALTIME_API_VERSION
+    
+    # Voice and audio settings
+    voice_choice: str = REALTIME_VOICE_CHOICE
+    input_audio_format: str = REALTIME_INPUT_AUDIO_FORMAT
+    output_audio_format: str = REALTIME_OUTPUT_AUDIO_FORMAT
+    sample_rate: int = REALTIME_SAMPLE_RATE
+    
+    # Session configuration
+    temperature: float = REALTIME_TEMPERATURE
+    max_tokens: str = REALTIME_MAX_TOKENS
+    default_instructions: str = REALTIME_DEFAULT_INSTRUCTIONS
+    
+    # Voice Activity Detection
+    enable_vad: bool = REALTIME_ENABLE_VAD
+    vad_threshold: float = REALTIME_VAD_THRESHOLD
+    vad_prefix_padding_ms: int = REALTIME_VAD_PREFIX_PADDING_MS
+    vad_silence_duration_ms: int = REALTIME_VAD_SILENCE_DURATION_MS
+    
+    # Transcription settings
+    enable_transcription: bool = REALTIME_ENABLE_TRANSCRIPTION
+    transcription_model: str = REALTIME_TRANSCRIPTION_MODEL
+    
+    # Function calling
+    enable_function_calling: bool = REALTIME_ENABLE_FUNCTION_CALLING
+    tool_choice: str = REALTIME_TOOL_CHOICE
+    
+    # Session management
+    session_timeout_minutes: int = REALTIME_SESSION_TIMEOUT_MINUTES
+    max_concurrent_sessions: int = REALTIME_MAX_CONCURRENT_SESSIONS
+    
+    # Integration settings
+    enable_hybrid_processing: bool = REALTIME_ENABLE_HYBRID_PROCESSING
+    fallback_to_existing_services: bool = REALTIME_FALLBACK_TO_EXISTING_SERVICES
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "enabled": self.enabled,
+            "endpoint": self.endpoint,
+            "deployment": self.deployment,
+            "api_version": self.api_version,
+            "voice_choice": self.voice_choice,
+            "input_audio_format": self.input_audio_format,
+            "output_audio_format": self.output_audio_format,
+            "sample_rate": self.sample_rate,
+            "temperature": self.temperature,
+            "max_tokens": self.max_tokens,
+            "default_instructions": self.default_instructions,
+            "enable_vad": self.enable_vad,
+            "vad_threshold": self.vad_threshold,
+            "vad_prefix_padding_ms": self.vad_prefix_padding_ms,
+            "vad_silence_duration_ms": self.vad_silence_duration_ms,
+            "enable_transcription": self.enable_transcription,
+            "transcription_model": self.transcription_model,
+            "enable_function_calling": self.enable_function_calling,
+            "tool_choice": self.tool_choice,
+            "session_timeout_minutes": self.session_timeout_minutes,
+            "max_concurrent_sessions": self.max_concurrent_sessions,
+            "enable_hybrid_processing": self.enable_hybrid_processing,
+            "fallback_to_existing_services": self.fallback_to_existing_services,
+        }
+
+    def get_session_config(self) -> Dict[str, Any]:
+        """Get session configuration for GPT-4o Realtime API."""
+        config = {
+            "modalities": ["text", "audio"],
+            "instructions": self.default_instructions,
+            "voice": self.voice_choice,
+            "input_audio_format": self.input_audio_format,
+            "output_audio_format": self.output_audio_format,
+            "temperature": self.temperature,
+            "max_response_output_tokens": self.max_tokens,
+            "tool_choice": self.tool_choice,
+            "tools": []  # Will be populated by function registry
+        }
+        
+        if self.enable_vad:
+            config["turn_detection"] = {
+                "type": "server_vad",
+                "threshold": self.vad_threshold,
+                "prefix_padding_ms": self.vad_prefix_padding_ms,
+                "silence_duration_ms": self.vad_silence_duration_ms
+            }
+        
+        if self.enable_transcription:
+            config["input_audio_transcription"] = {
+                "model": self.transcription_model
+            }
+        
+        return config
+
+
+@dataclass
 class AppConfig:
     """Complete application configuration."""
 
@@ -208,6 +332,7 @@ class AppConfig:
     ai: AIConfig = field(default_factory=AIConfig)
     monitoring: MonitoringConfig = field(default_factory=MonitoringConfig)
     security: SecurityConfig = field(default_factory=SecurityConfig)
+    realtime: RealtimeConfig = field(default_factory=RealtimeConfig)
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert configuration to dictionary for serialization."""
@@ -219,6 +344,7 @@ class AppConfig:
             "ai": self.ai.to_dict(),
             "monitoring": self.monitoring.to_dict(),
             "security": self.security.to_dict(),
+            "realtime": self.realtime.to_dict(),
         }
 
     def validate(self) -> Dict[str, Any]:
@@ -257,6 +383,17 @@ class AppConfig:
             warnings.append(
                 f"Connection limit ({self.connections.max_connections}) exceeds total pool capacity ({total_pool_capacity})"
             )
+
+        # Validate realtime configuration
+        if self.realtime.enabled:
+            if not self.realtime.endpoint:
+                issues.append("Realtime endpoint is required when realtime is enabled")
+            if not self.realtime.deployment:
+                issues.append("Realtime deployment is required when realtime is enabled")
+            if self.realtime.max_concurrent_sessions > self.connections.max_connections:
+                warnings.append(
+                    f"Realtime max sessions ({self.realtime.max_concurrent_sessions}) exceeds max connections ({self.connections.max_connections})"
+                )
 
         return {
             "valid": len(issues) == 0,
