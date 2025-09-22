@@ -332,8 +332,11 @@ async def list_calls(
                 f"Listing calls: page {page}, limit {limit}, filter: {status_filter}"
             )
 
-            # Get cosmos DB manager from app state
-            cosmos_manager = request.app.state.cosmos
+            # Get cosmos DB manager from app state (optional)
+            cosmos_manager = getattr(request.app.state, "cosmos", None)
+            if cosmos_manager is None:
+                # Gracefully degrade if Cosmos is not configured
+                return CallListResponse(calls=[], total=0, page=page, limit=limit)
 
             # Build query filter
             query_filter = {}
@@ -341,7 +344,7 @@ async def list_calls(
                 query_filter["status"] = status_filter
 
             # Query calls from database
-            all_calls = cosmos_manager.query_documents(query_filter)
+            all_calls = cosmos_manager.query_documents(query_filter) if cosmos_manager else []
 
             # Filter to only call documents (those with call_id field)
             call_docs = [doc for doc in all_calls if "call_id" in doc]

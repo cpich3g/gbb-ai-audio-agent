@@ -1037,10 +1037,11 @@ async def _cleanup_conversation_session(
             ):
                 await websocket.close()
 
-            # Persist analytics if possible
-            if memory_manager and hasattr(websocket.app.state, "cosmos"):
+            # Persist analytics if possible (Cosmos optional)
+            cosmos_mgr = getattr(websocket.app.state, "cosmos", None)
+            if memory_manager and cosmos_mgr is not None:
                 try:
-                    build_and_flush(memory_manager, websocket.app.state.cosmos)
+                    build_and_flush(memory_manager, cosmos_mgr)
                 except Exception as e:
                     logger.error(f"Error persisting analytics: {e}", exc_info=True)
 

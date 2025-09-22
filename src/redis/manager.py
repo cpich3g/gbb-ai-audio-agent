@@ -44,7 +44,20 @@ class AzureRedisManager:
         """
         self.logger = get_logger(__name__)
         self.host = host or os.getenv("REDIS_HOST")
-        self.access_key = access_key or os.getenv("REDIS_ACCESS_KEY")
+        # Support either REDIS_ACCESS_KEY (preferred) or legacy REDIS_PASSWORD env var
+        # If an access key (primary/secondary) is present we use static key auth path.
+        # Otherwise we fall back to Azure AD (token) auth.
+        self.access_key = (
+            access_key
+            or os.getenv("REDIS_ACCESS_KEY")
+            or os.getenv("REDIS_PASSWORD")  # backward compatibility
+        )
+        # Strip surrounding quotes if user included them in .env (common mistake)
+        if self.access_key and len(self.access_key) >= 2:
+            if (self.access_key.startswith('"') and self.access_key.endswith('"')) or (
+                self.access_key.startswith("'") and self.access_key.endswith("'")
+            ):
+                self.access_key = self.access_key[1:-1]
         self.port = (
             port if isinstance(port, int) else int(os.getenv("REDIS_PORT", port))
         )
@@ -66,8 +79,9 @@ class AzureRedisManager:
         self.scope = (
             scope or os.getenv("REDIS_SCOPE") or "https://redis.azure.com/.default"
         )
-        self.user_name = user_name or os.getenv("REDIS_USER_NAME") or "user"
-        self._auth_expires_at = 0  # For AAD token refresh tracking
+        # Username is ONLY needed for AAD token-based auth. For key-based auth we omit it entirely.
+        # If not provided, we'll try a sequence of fallbacks when establishing the AAD connection.
+        self.user_name = user_name or os.getenv("REDIS_USER_NAME")  # may be None
 
         # Build initial client and, if using AAD, start a refresh thread
         self._create_client()
@@ -136,39 +150,96 @@ class AzureRedisManager:
     def _create_client(self):
         """(Re)create self.redis_client and record expiry for AAD."""
         if self.access_key:
-            # static key-based auth
-            self.redis_client = redis.Redis(
-                host=self.host,
-                port=self.port,
-                db=self.db,
-                password=self.access_key,
-                ssl=self.ssl,
-                decode_responses=True,
-                socket_keepalive=True,
-                health_check_interval=30,
-                socket_connect_timeout=0.2,
-                socket_timeout=1.0,
-                max_connections=200,
-                client_name="rtagent-api",
-            )
-            self.logger.info("Azure Redis connection initialized with access key.")
+            # Static key-based auth (primary/secondary key). Username must NOT be sent.
+            try:
+                self.redis_client = redis.Redis(
+                    host=self.host,
+                    port=self.port,
+                    db=self.db,
+                    password=self.access_key,
+                    ssl=self.ssl,
+                    decode_responses=True,
+                    socket_keepalive=True,
+                    health_check_interval=30,
+                    socket_connect_timeout=0.2,
+                    socket_timeout=1.0,
+                    max_connections=200,
+                    client_name="rtagent-api",
+                )
+                redacted = self.access_key[:6] + "..." if self.access_key else "(none)"
+                self.logger.info(
+                    "Azure Redis connection initialized with access key (host=%s port=%s key=%s)",
+                    self.host,
+                    self.port,
+                    redacted,
+                )
+            except Exception as e:
+                self.logger.error("Failed creating Redis client with access key: %s", e)
+                raise
         else:
-            # get fresh AAD token
-            token = self.credential.get_token(self.scope)
-            self.token_expiry = token.expires_on
-            self.redis_client = redis.Redis(
-                host=self.host,
-                port=self.port,
-                db=self.db,
-                username=self.user_name,
-                password=token.token,
-                ssl=self.ssl,
-                decode_responses=True,
-            )
-            self.logger.info(
-                "Azure Redis connection initialized with AAD token (expires at %s).",
-                self.token_expiry,
-            )
+            # Azure AD (token) auth path
+            # We'll attempt a sequence of possible usernames if one was not explicitly configured.
+            candidate_usernames = []
+            if self.user_name:
+                candidate_usernames.append(self.user_name)
+            else:
+                # Common Azure Redis AAD username patterns:
+                # 1. 'default' (some clusters accept this)
+                # 2. '' (omit username)
+                # 3. 'user' (legacy examples)
+                candidate_usernames.extend(["default", "", "user"])
+
+            last_error: Exception | None = None
+            for uname in candidate_usernames:
+                try:
+                    token = self.credential.get_token(self.scope)
+                    self.token_expiry = token.expires_on
+                    params = dict(
+                        host=self.host,
+                        port=self.port,
+                        db=self.db,
+                        password=token.token,
+                        ssl=self.ssl,
+                        decode_responses=True,
+                    )
+                    # Only include username key if non-empty
+                    if uname:
+                        params["username"] = uname
+                    self.redis_client = redis.Redis(**params)
+                    # Proactively ping to validate this username/token combo
+                    try:
+                        self.redis_client.ping()
+                    except AuthenticationError as ae:  # noqa: F841
+                        raise
+                    effective_uname = uname if uname else "<omitted>"
+                    self.user_name = uname if uname else None
+                    self.logger.info(
+                        "Azure Redis connection initialized with AAD token (expires at %s, host=%s port=%s username=%s)",
+                        self.token_expiry,
+                        self.host,
+                        self.port,
+                        effective_uname,
+                    )
+                    break  # success
+                except AuthenticationError as ae:
+                    last_error = ae
+                    self.logger.warning(
+                        "AAD auth attempt failed for username='%s': %s", uname or "<omitted>", ae
+                    )
+                    continue
+                except Exception as e:
+                    last_error = e
+                    self.logger.error(
+                        "Unexpected error creating Redis client with AAD (username='%s'): %s",
+                        uname or "<omitted>",
+                        e,
+                    )
+                    continue
+            else:
+                # If loop didn't break (no success)
+                raise last_error if last_error else RuntimeError(
+                    "Failed to create Redis client with AAD auth (no specific error captured)"
+                )
 
     def _refresh_loop(self):
         """Background thread: sleep until just before expiry, then refresh token."""

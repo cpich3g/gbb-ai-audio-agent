@@ -5,7 +5,7 @@ FastAPI router for WebSocket endpoints and HTTP management APIs.
 Integrates with existing authentication and provides real-time voice capabilities.
 """
 
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional, Dict, Any
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Depends, HTTPException, Query, Request
@@ -183,7 +183,7 @@ async def get_realtime_health(
         active_sessions=active_sessions,
         max_sessions=app_config.realtime.max_concurrent_sessions,
         deployment=app_config.realtime.deployment,
-        last_check=datetime.utcnow()
+        last_check=datetime.now(timezone.utc)
     )
 
 
@@ -323,7 +323,7 @@ async def get_realtime_config(
     # Add runtime information
     sanitized_config.update({
         "runtime_info": {
-            "config_loaded_at": datetime.utcnow().isoformat(),
+            "config_loaded_at": datetime.now(timezone.utc).isoformat(),
             "effective_endpoint": bool(app_config.realtime.endpoint),
             "effective_deployment": bool(app_config.realtime.deployment),
         }
@@ -333,19 +333,7 @@ async def get_realtime_config(
 
 
 # =============================================================================
-# Error Handlers
+# Error Handlers - Note: Exception handlers must be registered at app level
 # =============================================================================
 
-@realtime_router.exception_handler(Exception)
-async def realtime_exception_handler(request, exc):
-    """Global exception handler for realtime endpoints."""
-    logger.error(f"Realtime API error: {exc}")
-    
-    return JSONResponse(
-        status_code=500,
-        content=RealtimeErrorResponse(
-            error=str(exc),
-            error_code="REALTIME_INTERNAL_ERROR",
-            timestamp=datetime.utcnow()
-        ).dict()
-    )
+# Exception handlers are registered in main.py for consistent error handling

@@ -17,6 +17,21 @@ import os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 sys.path.insert(0, os.path.dirname(__file__))
 
+# Load environment variables from .env files
+from dotenv import load_dotenv
+
+# Load environment files in order of precedence
+# .env.local takes precedence over .env
+env_path = os.path.join(os.path.dirname(__file__), "..", "..", "..", ".env.local")
+if os.path.exists(env_path):
+    load_dotenv(env_path)
+    print(f"Loaded environment from: {env_path}")
+
+env_path = os.path.join(os.path.dirname(__file__), "..", "..", "..", ".env")
+if os.path.exists(env_path):
+    load_dotenv(env_path, override=False)  # Don't override .env.local values
+    print(f"Loaded environment from: {env_path}")
+
 from utils.telemetry_config import setup_azure_monitor
 
 # ---------------- Monitoring ------------------------------------------------
@@ -254,11 +269,22 @@ async def lifespan(app: FastAPI):
 
         # ------------------------ Other singletons ---------------------------
         span.set_attribute("startup.stage", "cosmos_db")
-        app.state.cosmos = CosmosDBMongoCoreManager(
-            connection_string=AZURE_COSMOS_CONNECTION_STRING,
-            database_name=AZURE_COSMOS_DATABASE_NAME,
-            collection_name=AZURE_COSMOS_COLLECTION_NAME,
-        )
+        if (
+            AZURE_COSMOS_CONNECTION_STRING
+            and AZURE_COSMOS_DATABASE_NAME
+            and AZURE_COSMOS_COLLECTION_NAME
+        ):
+            app.state.cosmos = CosmosDBMongoCoreManager(
+                connection_string=AZURE_COSMOS_CONNECTION_STRING,
+                database_name=AZURE_COSMOS_DATABASE_NAME,
+                collection_name=AZURE_COSMOS_COLLECTION_NAME,
+            )
+            logger.info("Cosmos DB initialized (Mongo API)")
+        else:
+            app.state.cosmos = None
+            logger.info(
+                "Cosmos DB configuration not fully provided; skipping initialization. Set AZURE_COSMOS_CONNECTION_STRING, AZURE_COSMOS_DATABASE_NAME, AZURE_COSMOS_COLLECTION_NAME to enable."
+            )
 
         span.set_attribute("startup.stage", "openai_clients")
         app.state.azureopenai_client = azure_openai_client
